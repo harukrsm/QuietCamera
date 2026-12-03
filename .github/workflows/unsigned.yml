@@ -1,0 +1,45 @@
+name: Build unsigned QuietCamera
+on:
+  push:
+    paths: ['.github/workflows/unsigned.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8707ec019b9f2911502dd20d6ab26207a7e1b974
+          persist-credentials: false
+      - name: Build and verify IPA
+        run: |
+          set -euo pipefail
+          xcodebuild -version | tee "$RUNNER_TEMP/version"
+          grep -E '^Xcode 27([. ]|$)' "$RUNNER_TEMP/version"
+          xcodebuild -project QuietCamera.xcodeproj -scheme QuietCamera -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/Derived" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= OTHER_LDFLAGS='$(inherited) -Wl,-no_adhoc_codesign' build
+          cd "$RUNNER_TEMP"
+          mkdir Payload verified
+          ditto Derived/Build/Products/Release-iphoneos/QuietCamera.app Payload/QuietCamera.app
+          zip -qry "$GITHUB_WORKSPACE/QuietCamera.ipa" Payload
+          cd verified
+          unzip -q "$GITHUB_WORKSPACE/QuietCamera.ipa"
+          app=Payload/QuietCamera.app
+          bin="$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
+          test -x "$bin"
+          file "$bin"
+          test "$(lipo -archs "$bin")" = arm64
+          xcrun vtool -show-build "$bin" | tee "$RUNNER_TEMP/macho"
+          grep -Eq 'platform +IOS$' "$RUNNER_TEMP/macho"
+          test ! -e "$app/_CodeSignature"
+          test ! -e "$app/embedded.mobileprovision"
+          otool -l "$bin" > "$RUNNER_TEMP/load-commands"
+          if grep -q LC_CODE_SIGNATURE "$RUNNER_TEMP/load-commands"; then exit 1; fi
+          shasum -a 256 "$GITHUB_WORKSPACE/QuietCamera.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuietCamera
+          path: QuietCamera.ipa
+          if-no-files-found: error
